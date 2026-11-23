@@ -30,50 +30,8 @@
           </svg>
           <span>更新</span>
         </button>
-        <button class="topbar-btn topbar-btn-icon" id="settingsBtn" title="設定">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
       </div>
     </header>
-
-    <!-- 設定パネル（折りたたみ） -->
-    <div id="settingsPanel" class="settings-panel hidden">
-      <div class="settings-inner">
-        <!-- ログイン前 -->
-        <div id="loginForm">
-          <div class="settings-row">
-            <span class="settings-label">Kick 連携</span>
-            <span class="settings-desc">ログインすると自動同期が可能になります</span>
-          </div>
-          <div class="auth-inputs">
-            <input type="text" id="clientIdInput" placeholder="Client ID" autocomplete="off" spellcheck="false" />
-            <input type="password" id="clientSecretInput" placeholder="Client Secret（任意）" autocomplete="off" />
-          </div>
-          <button id="loginBtn" class="btn btn-kick">Kick にログイン</button>
-          <p class="auth-hint">
-            <a href="https://kick.com/developer/applications" target="_blank">kick.com/developer/applications</a>
-            でアプリを作成
-          </p>
-        </div>
-
-        <!-- ログイン後 -->
-        <div id="loginStatus" class="hidden">
-          <div class="auth-user">
-            <img id="authAvatar" class="auth-avatar" src="icons/icon48.png" alt="" />
-            <div class="auth-user-info">
-              <span class="auth-username" id="authUsername">—</span>
-              <span class="auth-connected">✓ Kick 連携済み</span>
-            </div>
-            <button id="logoutBtn" class="btn btn-secondary btn-sm">解除</button>
-          </div>
-        </div>
-
-        <p id="loginError" class="error-msg hidden"></p>
-      </div>
-    </div>
 
     <!-- タブバー -->
     <div class="tab-bar">

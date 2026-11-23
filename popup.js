@@ -2,34 +2,16 @@
 
 const syncFollowsBtn = document.getElementById('syncFollowsBtn');
 const checkNowBtn = document.getElementById('checkNowBtn');
-const settingsBtn = document.getElementById('settingsBtn');
-const settingsPanel = document.getElementById('settingsPanel');
 const streamerList = document.getElementById('streamerList');
 const emptyState = document.getElementById('emptyState');
 const errorMsg = document.getElementById('errorMsg');
 const liveCount = document.getElementById('liveCount');
 const FALLBACK_ICON = 'icons/icon48.png';
 
-// OAuth UI
-const loginForm = document.getElementById('loginForm');
-const loginStatus = document.getElementById('loginStatus');
-const clientIdInput = document.getElementById('clientIdInput');
-const clientSecretInput = document.getElementById('clientSecretInput');
-const loginBtn = document.getElementById('loginBtn');
-const logoutBtn = document.getElementById('logoutBtn');
-const authAvatar = document.getElementById('authAvatar');
-const authUsername = document.getElementById('authUsername');
-const loginError = document.getElementById('loginError');
 
 // 初期化
 document.addEventListener('DOMContentLoaded', async () => {
-  await Promise.all([loadStreamers(), loadAuthStatus()]);
-});
-
-// 設定パネルの開閉
-settingsBtn.addEventListener('click', () => {
-  settingsPanel.classList.toggle('hidden');
-  settingsBtn.classList.toggle('active', !settingsPanel.classList.contains('hidden'));
+  await loadStreamers();
 });
 
 // フォロー中を同期ボタン
@@ -43,42 +25,6 @@ checkNowBtn.addEventListener('click', () => {
       await loadStreamers();
       checkNowBtn.disabled = false;
     }, 1500);
-  });
-});
-
-// Kick ログイン
-loginBtn.addEventListener('click', async () => {
-  const clientId = clientIdInput.value.trim();
-  const clientSecret = clientSecretInput.value.trim();
-  if (!clientId) {
-    showLoginError('Client ID を入力してください');
-    return;
-  }
-
-  loginBtn.disabled = true;
-  loginBtn.textContent = '認証中...';
-  hideLoginError();
-
-  chrome.runtime.sendMessage(
-    { type: 'KICK_LOGIN', clientId, clientSecret: clientSecret || null },
-    async (result) => {
-      loginBtn.disabled = false;
-      loginBtn.textContent = 'Kick にログイン';
-      if (result?.error) {
-        showLoginError(result.error);
-      } else {
-        clientIdInput.value = '';
-        clientSecretInput.value = '';
-        await loadAuthStatus();
-      }
-    }
-  );
-});
-
-// ログアウト
-logoutBtn.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'KICK_LOGOUT' }, async () => {
-    await loadAuthStatus();
   });
 });
 
@@ -118,31 +64,6 @@ async function removeStreamer(username) {
     hiddenStreamers: [...new Set([...hiddenStreamers, username])],
   });
   await loadStreamers();
-}
-
-async function loadAuthStatus() {
-  const { kickUser, kickAccessToken } = await chrome.storage.local.get(['kickUser', 'kickAccessToken']);
-
-  if (kickAccessToken && kickUser) {
-    loginForm.classList.add('hidden');
-    loginStatus.classList.remove('hidden');
-    authUsername.textContent = kickUser.username || kickUser.name || kickUser.slug || '—';
-    if (kickUser.profile_pic || kickUser.avatar) {
-      authAvatar.src = kickUser.profile_pic || kickUser.avatar;
-    }
-  } else {
-    loginForm.classList.remove('hidden');
-    loginStatus.classList.add('hidden');
-  }
-}
-
-function showLoginError(msg) {
-  loginError.textContent = msg;
-  loginError.classList.remove('hidden');
-}
-
-function hideLoginError() {
-  loginError.classList.add('hidden');
 }
 
 async function loadStreamers() {

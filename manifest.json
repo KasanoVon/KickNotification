@@ -8,13 +8,10 @@
     "storage",
     "alarms",
     "tabs",
-    "scripting",
-    "identity"
+    "scripting"
   ],
   "host_permissions": [
-    "https://kick.com/*",
-    "https://api.kick.com/*",
-    "https://id.kick.com/*"
+    "https://kick.com/*"
   ],
   "content_scripts": [
     {

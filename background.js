@@ -4,109 +4,12 @@
 const CHECK_INTERVAL_MINUTES = 1;
 const SYNC_INTERVAL_MINUTES = 15;
 const FETCH_CONCURRENCY = 4;
+// フォロー一覧に無かったチャンネルを削除するまでの猶予。
+// 1 回の同期で反映が重なっても、この時間をあけて 2 回欠けたときだけ削除する
+const REMOVE_AFTER_MS = 10 * 60 * 1000;
 const KICK_API_BASE = 'https://kick.com/api/v2/channels/';
-const KICK_OAUTH_BASE = 'https://id.kick.com';
-const KICK_PUBLIC_API = 'https://api.kick.com/public/v1';
 const FOLLOWING_PATH = '/following/channels';
 const FOLLOWING_URL = `https://kick.com${FOLLOWING_PATH}`;
-
-// ============================================================
-// OAuth 2.1 + PKCE ヘルパー
-// ============================================================
-
-function generateCodeVerifier() {
-  const array = new Uint8Array(32);
-  crypto.getRandomValues(array);
-  return btoa(String.fromCharCode(...array))
-    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-}
-
-async function generateCodeChallenge(verifier) {
-  const data = new TextEncoder().encode(verifier);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return btoa(String.fromCharCode(...new Uint8Array(digest)))
-    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-}
-
-// Kick OAuth ログイン（PKCE S256）
-// clientSecret は Kick がパブリッククライアントを未サポートの場合のみ必要
-async function kickOAuthLogin(clientId, clientSecret) {
-  const redirectUri = chrome.identity.getRedirectURL('kick');
-  const codeVerifier = generateCodeVerifier();
-  const codeChallenge = await generateCodeChallenge(codeVerifier);
-  const state = generateCodeVerifier();
-
-  const authUrl = new URL(`${KICK_OAUTH_BASE}/oauth/authorize`);
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('scope', 'user:read channel:read');
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('code_challenge', codeChallenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-
-  const responseUrl = await new Promise((resolve, reject) => {
-    chrome.identity.launchWebAuthFlow(
-      { url: authUrl.toString(), interactive: true },
-      (url) => {
-        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else if (!url) reject(new Error('認証がキャンセルされました'));
-        else resolve(url);
-      }
-    );
-  });
-
-  const returnedParams = new URL(responseUrl).searchParams;
-  if (returnedParams.get('state') !== state) throw new Error('State mismatch（セキュリティエラー）');
-  const code = returnedParams.get('code');
-  if (!code) throw new Error('認証コードが取得できませんでした');
-
-  // トークン交換
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: clientId,
-    code,
-    redirect_uri: redirectUri,
-    code_verifier: codeVerifier,
-  });
-  if (clientSecret) body.set('client_secret', clientSecret);
-
-  const tokenRes = await fetch(`${KICK_OAUTH_BASE}/oauth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-
-  if (!tokenRes.ok) {
-    const err = await tokenRes.text();
-    throw new Error(`トークン取得失敗 (${tokenRes.status}): ${err}`);
-  }
-
-  const tokens = await tokenRes.json();
-
-  // ユーザー情報を取得
-  const userInfo = await fetchWithToken(tokens.access_token, `${KICK_PUBLIC_API}/users`);
-  const user = userInfo?.data?.[0] || userInfo?.data || userInfo?.user || null;
-
-  await chrome.storage.local.set({
-    kickAccessToken: tokens.access_token,
-    kickRefreshToken: tokens.refresh_token || null,
-    kickTokenExpiry: Date.now() + (tokens.expires_in || 3600) * 1000,
-    kickClientId: clientId,
-    kickClientSecret: clientSecret || null,
-    kickUser: user,
-  });
-
-  return { success: true, user };
-}
-// Bearer トークン付きで API リクエスト
-async function fetchWithToken(token, url) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-  });
-  if (!res.ok) return null;
-  return res.json();
-}
 
 // ============================================================
 // 定期実行
@@ -114,6 +17,11 @@ async function fetchWithToken(token, url) {
 
 chrome.runtime.onInstalled.addListener(() => {
   setupAlarm();
+  // 廃止した Kick ログイン機能のデータ（Client Secret を含む）と旧形式のキーを消す
+  chrome.storage.local.remove([
+    'kickAccessToken', 'kickRefreshToken', 'kickTokenExpiry',
+    'kickClientId', 'kickClientSecret', 'kickUser', 'missingOnce',
+  ]);
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -136,8 +44,29 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // 配信状態のチェックと通知
 // ============================================================
 
-// 登録された全ストリーマーのライブ状態をチェック
-async function checkAllStreams() {
+// 登録された全ストリーマーのライブ状態をチェックする。
+// アラーム・同期後・「更新」ボタンから同時に呼ばれても重ならないよう 1 本ずつ実行する
+// （重なると両方が配信開始と判定し、通知と自動入場が二重になる）
+let checkInFlight = null;
+let checkQueued = false;
+
+function checkAllStreams() {
+  if (checkInFlight) {
+    checkQueued = true;
+    return checkInFlight;
+  }
+  checkInFlight = (async () => {
+    do {
+      checkQueued = false;
+      await runCheck();
+    } while (checkQueued);
+  })().finally(() => {
+    checkInFlight = null;
+  });
+  return checkInFlight;
+}
+
+async function runCheck() {
   const { streamers = [], liveStatus: previousStatus = {} } =
     await chrome.storage.local.get(['streamers', 'liveStatus']);
 
@@ -230,10 +159,8 @@ async function sendNotification(username, info) {
   const { autoJoinStreamers = [] } = await chrome.storage.local.get('autoJoinStreamers');
   const autoJoin = autoJoinStreamers.includes(username);
 
-  // 自動入場が有効なら配信ページを自動で開く
-  if (autoJoin) {
-    chrome.tabs.create({ url: `https://kick.com/${username}`, active: true });
-  }
+  // 自動入場が有効なら配信ページを開く（すでに開いていれば新しく開かない）
+  if (autoJoin) openChannel(username, { focus: false });
 
   const notifId = `kick-live-${username}-${Date.now()}`;
   const message = info.title
@@ -257,10 +184,28 @@ chrome.notifications.onClicked.addListener((notifId) => {
   if (notifId.startsWith('kick-live-')) {
     const parts = notifId.split('-');
     const username = parts.slice(2, -1).join('-');
-    chrome.tabs.create({ url: `https://kick.com/${username}` });
+    openChannel(username, { focus: true });
     chrome.notifications.clear(notifId);
   }
 });
+
+// チャンネルのページを開く。すでにタブがあれば新しく開かず、focus のときはそのタブに切り替える
+async function openChannel(username, { focus }) {
+  const tabs = await chrome.tabs.query({ url: `https://kick.com/${username}*` });
+  const existing = tabs.find((t) => {
+    try {
+      return new URL(t.url).pathname.replace(/\/$/, '').toLowerCase() === `/${username}`;
+    } catch {
+      return false;
+    }
+  });
+  if (!existing) {
+    await chrome.tabs.create({ url: `https://kick.com/${username}`, active: true });
+  } else if (focus) {
+    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.windows.update(existing.windowId, { focused: true });
+  }
+}
 
 // SPA 内の遷移で /following/channels に来たときも自動同期する
 // （content.js はページとは別の環境で動くため、ページ側の pushState を検知できない）
@@ -273,7 +218,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 // メッセージリスナー
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'CHECK_NOW') {
     checkAllStreams().then(() => sendResponse({ success: true }));
     return true;
@@ -284,21 +229,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.type === 'AUTO_SYNC_FOLLOWS') {
     const usernames = Array.isArray(message.usernames) ? message.usernames : [];
-    if (usernames.length > 0) applyFollowedList(usernames);
+    // 同期用に開いたウィンドウや同期中の自動同期は、同期の結果と二重に反映されるので無視する
+    const fromSyncWindow = syncTabIds.has(sender.tab?.id);
+    if (usernames.length > 0 && !fromSyncWindow && !syncInFlight) applyFollowedList(usernames);
     sendResponse({ success: true });
-    return true;
-  }
-  if (message.type === 'KICK_LOGIN') {
-    kickOAuthLogin(message.clientId, message.clientSecret).then(sendResponse).catch((err) =>
-      sendResponse({ error: err.message })
-    );
-    return true;
-  }
-  if (message.type === 'KICK_LOGOUT') {
-    chrome.storage.local.remove([
-      'kickAccessToken', 'kickRefreshToken', 'kickTokenExpiry',
-      'kickClientId', 'kickClientSecret', 'kickUser',
-    ]).then(() => sendResponse({ success: true }));
     return true;
   }
 });
@@ -312,6 +246,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 //   2. なければ最小化した別ウィンドウで開いて読み、すぐ閉じる
 // ※ 非表示ページ（offscreen）の iframe は kick.com のログイン状態が引き継がれないため使えない
 let syncInFlight = null;
+const syncTabIds = new Set();
 
 function syncFollowedChannels() {
   if (!syncInFlight) {
@@ -348,19 +283,28 @@ async function fetchFollowedList() {
   return readViaMinimizedWindow();
 }
 
-// フォロー一覧をストレージに反映する（追加だけでなく、フォロー解除したチャンネルも削除する）
-// 読み込み途中などで一時的に欠けた一覧を誤って反映しないよう、
-// 削除は 2 回続けて一覧に無かったチャンネルだけに行う
-async function applyFollowedList(followed) {
+// フォロー一覧をストレージに反映する（追加だけでなく、フォロー解除したチャンネルも削除する）。
+// 読み込み途中などで一時的に欠けた一覧を誤って反映しないよう、削除は
+// REMOVE_AFTER_MS 以上あけて 2 回続けて一覧に無かったチャンネルだけに行う
+let applyQueue = Promise.resolve();
+
+function applyFollowedList(followed) {
+  const result = applyQueue.then(() => applyFollowedListNow(followed));
+  applyQueue = result.catch(() => {});
+  return result;
+}
+
+async function applyFollowedListNow(followed) {
   const {
     streamers = [],
     liveStatus = {},
     hiddenStreamers = [],
-    missingOnce = [],
+    missingSince = {},
   } = await chrome.storage.local.get([
-    'streamers', 'liveStatus', 'hiddenStreamers', 'missingOnce',
+    'streamers', 'liveStatus', 'hiddenStreamers', 'missingSince',
   ]);
 
+  const now = Date.now();
   const followedSet = new Set(followed);
   const hidden = new Set(hiddenStreamers);
   const known = [...new Set([...streamers, ...hiddenStreamers])];
@@ -368,8 +312,11 @@ async function applyFollowedList(followed) {
 
   // 描画途中などで一覧が大きく欠けていた場合は削除の判定自体を見送る
   const incomplete = streamers.length >= 5 && followed.length < streamers.length / 2;
-  const wasMissing = new Set(incomplete ? [] : missingOnce);
-  const gone = new Set(missing.filter((u) => wasMissing.has(u)));
+  const gone = new Set(
+    incomplete
+      ? []
+      : missing.filter((u) => missingSince[u] && now - missingSince[u] >= REMOVE_AFTER_MS)
+  );
 
   const next = [
     ...streamers.filter((u) => !gone.has(u)),
@@ -377,13 +324,20 @@ async function applyFollowedList(followed) {
   ];
   const keep = new Set(next);
 
+  // 初めて欠けた時刻を記録する（一覧に戻ったチャンネルの記録は消える）
+  const nextMissingSince = incomplete
+    ? missingSince
+    : Object.fromEntries(
+        missing.filter((u) => !gone.has(u)).map((u) => [u, missingSince[u] || now])
+      );
+
   // 自動入場の設定はチャンネル名ごとに残しておく（一覧から一時的に消えても失われないように）
   await chrome.storage.local.set({
     streamers: next,
     liveStatus: Object.fromEntries(Object.entries(liveStatus).filter(([u]) => keep.has(u))),
     // フォロー解除が確定したチャンネルは非表示リストからも外す（再フォロー時に表示されるように）
     hiddenStreamers: hiddenStreamers.filter((u) => !gone.has(u)),
-    missingOnce: incomplete ? missingOnce : missing.filter((u) => !gone.has(u)),
+    missingSince: nextMissingSince,
   });
 
   checkAllStreams();
@@ -398,7 +352,12 @@ async function applyFollowedList(followed) {
 async function readFromTab(tabId) {
   let usernames = await askContentScript(tabId);
   if (usernames === null) {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+    } catch (err) {
+      console.warn('content.js injection failed:', err.message);
+      return [];
+    }
     usernames = await askContentScript(tabId);
   }
   return usernames || [];
@@ -423,11 +382,13 @@ async function readViaMinimizedWindow() {
     focused: false,
   });
   const tabId = win.tabs[0].id;
+  syncTabIds.add(tabId);
   try {
     await waitForTabLoad(tabId);
     return await readFromTab(tabId);
   } finally {
     chrome.windows.remove(win.id).catch(() => {});
+    syncTabIds.delete(tabId);
   }
 }
 
