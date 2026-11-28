@@ -1,7 +1,8 @@
 // Kick Stream Notifier - Service Worker
 // Kick APIを定期的にポーリングして配信開始を検知する
 
-const CHECK_INTERVAL_MINUTES = 1;
+// 配信チェックの間隔（Chrome のアラームで指定できる最短の 30 秒）
+const CHECK_INTERVAL_MINUTES = 0.5;
 const SYNC_INTERVAL_MINUTES = 15;
 const FETCH_CONCURRENCY = 4;
 // フォロー一覧に無かったチャンネルを削除するまでの猶予。
@@ -26,6 +27,8 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   setupAlarm();
+  // Chrome を閉じている間に始まった配信にすぐ気づけるよう、起動時にも確認する
+  checkAllStreams();
 });
 
 function setupAlarm() {
@@ -87,6 +90,8 @@ async function runCheck() {
       const live = channelData.livestream;
       newStatus[username] = {
         isLive: !!live,
+        // 配信ごとに変わる ID。前回と違えば、新しい配信が始まったと判断できる
+        streamId: live ? String(live.id ?? live.slug ?? live.created_at ?? '') : '',
         title: live?.session_title || '',
         category: live?.categories?.[0]?.name || '',
         viewers: live?.viewer_count || 0,
@@ -95,7 +100,7 @@ async function runCheck() {
       };
 
       // 前回の状態がない（追加直後）ときは基準として記録するだけで通知しない
-      if (before && !before.isLive && newStatus[username].isLive) {
+      if (before && isNewStream(before, newStatus[username])) {
         wentLive.push(username);
       }
     } catch (err) {
@@ -111,6 +116,14 @@ async function runCheck() {
   for (const username of wentLive) {
     sendNotification(username, newStatus[username]);
   }
+}
+
+// オフライン→ライブになったか、ライブのまま別の配信に変わった（Chrome を閉じていた間に
+// 配信が終わって次の配信が始まった、など）ときに true
+function isNewStream(before, now) {
+  if (!now.isLive) return false;
+  if (!before.isLive) return true;
+  return !!before.streamId && !!now.streamId && before.streamId !== now.streamId;
 }
 
 // items を最大 limit 件ずつ並行して処理する（一度に全件問い合わせると接続を切られるため）
