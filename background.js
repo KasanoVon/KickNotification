@@ -77,6 +77,7 @@ async function runCheck() {
 
   const newStatus = {};
   const wentLive = [];
+  const failed = [];
 
   await forEachLimited(streamers, FETCH_CONCURRENCY, async (username) => {
     const before = previousStatus[username];
@@ -106,12 +107,14 @@ async function runCheck() {
     } catch (err) {
       // 通信の一時的な失敗はよくあるため警告にとどめる（前回の状態を引き継ぐ）
       console.warn(`Failed to check ${username}:`, err.message);
+      failed.push(username);
       // 一時的な失敗で前回の状態を失うと、復帰時に同じ配信を再通知してしまう
       if (before) newStatus[username] = before;
     }
   });
 
-  await chrome.storage.local.set({ liveStatus: newStatus });
+  await chrome.storage.local.set({ liveStatus: newStatus, lastCheckedAt: Date.now() });
+  if (failed.length > 0) logEvent(`取得に失敗: ${failed.join(', ')}`);
 
   for (const username of wentLive) {
     sendNotification(username, newStatus[username]);
@@ -168,12 +171,36 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// 動作の履歴（ポップアップの「履歴」に表示）。新しいものから最大 50 件
+const LOG_LIMIT = 50;
+let logQueue = Promise.resolve();
+
+function logEvent(text) {
+  logQueue = logQueue
+    .then(async () => {
+      const { activityLog = [] } = await chrome.storage.local.get('activityLog');
+      await chrome.storage.local.set({
+        activityLog: [{ t: Date.now(), text }, ...activityLog].slice(0, LOG_LIMIT),
+      });
+    })
+    .catch(() => {});
+  return logQueue;
+}
+
 async function sendNotification(username, info) {
   const { autoJoinStreamers = [] } = await chrome.storage.local.get('autoJoinStreamers');
   const autoJoin = autoJoinStreamers.includes(username);
+  logEvent(`${username}: 配信開始を検知（自動入場 ${autoJoin ? 'ON' : 'OFF'}）`);
 
   // 自動入場が有効なら配信ページを開く（すでに開いていれば新しく開かない）
-  if (autoJoin) openChannel(username, { focus: false });
+  if (autoJoin) {
+    try {
+      const opened = await openChannel(username, { focus: false });
+      logEvent(`${username}: ${opened ? 'タブを開きました' : 'すでにタブが開いていたため開きませんでした'}`);
+    } catch (err) {
+      logEvent(`${username}: タブを開けませんでした（${err.message}）`);
+    }
+  }
 
   const notifId = `kick-live-${username}-${Date.now()}`;
   const message = info.title
@@ -190,6 +217,7 @@ async function sendNotification(username, info) {
     });
   } catch (err) {
     console.warn('Notification creation failed:', err.message);
+    logEvent(`${username}: 通知を表示できませんでした（${err.message}）`);
   }
 }
 
@@ -202,7 +230,8 @@ chrome.notifications.onClicked.addListener((notifId) => {
   }
 });
 
-// チャンネルのページを開く。すでにタブがあれば新しく開かず、focus のときはそのタブに切り替える
+// チャンネルのページを開く。すでにタブがあれば新しく開かず、focus のときはそのタブに切り替える。
+// 新しく開いたときは true を返す
 async function openChannel(username, { focus }) {
   const tabs = await chrome.tabs.query({ url: `https://kick.com/${username}*` });
   const existing = tabs.find((t) => {
@@ -214,10 +243,13 @@ async function openChannel(username, { focus }) {
   });
   if (!existing) {
     await chrome.tabs.create({ url: `https://kick.com/${username}`, active: true });
-  } else if (focus) {
+    return true;
+  }
+  if (focus) {
     await chrome.tabs.update(existing.id, { active: true });
     await chrome.windows.update(existing.windowId, { focused: true });
   }
+  return false;
 }
 
 // SPA 内の遷移で /following/channels に来たときも自動同期する

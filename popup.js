@@ -11,7 +11,7 @@ const FALLBACK_ICON = 'icons/icon48.png';
 
 // 初期化
 document.addEventListener('DOMContentLoaded', async () => {
-  await loadStreamers();
+  await Promise.all([loadStreamers(), loadActivity()]);
 });
 
 // フォロー中を同期ボタン
@@ -182,3 +182,29 @@ function showError(msg) {
 function hideError() {
   errorMsg.classList.add('hidden');
 }
+
+// 動作の履歴と最終チェック時刻を表示する
+async function loadActivity() {
+  const { activityLog = [], lastCheckedAt } = await chrome.storage.local.get(['activityLog', 'lastCheckedAt']);
+  document.getElementById('lastChecked').textContent = lastCheckedAt
+    ? `最終チェック ${formatTime(lastCheckedAt)}`
+    : '';
+  const list = document.getElementById('activityLog');
+  list.replaceChildren(
+    ...(activityLog.length
+      ? activityLog.map((e) => el('li', 'activity-item', `${formatTime(e.t)}  ${e.text}`))
+      : [el('li', 'activity-item', 'まだ記録はありません')])
+  );
+}
+
+function formatTime(t) {
+  const d = new Date(t);
+  const today = new Date().toDateString() === d.toDateString();
+  const time = d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return today ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
+}
+
+// ポップアップを開いている間も表示を最新に保つ
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.activityLog || changes.lastCheckedAt) loadActivity();
+});

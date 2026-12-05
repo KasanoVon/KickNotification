@@ -303,3 +303,34 @@ body {
   font-size: 11px;
   padding: 6px 14px;
 }
+
+/* ─── 履歴 ─── */
+.activity {
+  border-top: 1px solid #1e1e21;
+  padding: 6px 14px 8px;
+  font-size: 11px;
+  color: #adadb8;
+}
+
+.activity summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.last-checked {
+  color: #6e6e7a;
+  margin-left: 6px;
+}
+
+.activity-log {
+  list-style: none;
+  max-height: 140px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.activity-item {
+  padding: 2px 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
