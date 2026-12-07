@@ -88,7 +88,8 @@ def create_png(size: int, output_path: str) -> None:
 
     png_data = b'\x89PNG\r\n\x1a\n'
     # IHDR
-    ihdr_data = struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0)
+    # カラータイプ 6 = RGBA（ピクセルは R,G,B,A の 4 バイトで書いているため）
+    ihdr_data = struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0)
     png_data += write_chunk(b'IHDR', ihdr_data)
     # IDAT
     png_data += write_chunk(b'IDAT', compressed)

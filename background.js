@@ -8,6 +8,8 @@ const FETCH_CONCURRENCY = 4;
 // フォロー一覧に無かったチャンネルを削除するまでの猶予。
 // 1 回の同期で反映が重なっても、この時間をあけて 2 回欠けたときだけ削除する
 const REMOVE_AFTER_MS = 10 * 60 * 1000;
+// 一覧から消えたチャンネルを覚えておく期間（戻ってきたときに配信開始を通知するため）
+const REMOVED_MEMORY_MS = 30 * 24 * 60 * 60 * 1000;
 const KICK_API_BASE = 'https://kick.com/api/v2/channels/';
 const FOLLOWING_PATH = '/following/channels';
 const FOLLOWING_URL = `https://kick.com${FOLLOWING_PATH}`;
@@ -53,6 +55,16 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 let checkInFlight = null;
 let checkQueued = false;
 
+// 配信チェックと同期の反映は、どちらも配信状態を読んで書き戻すため、同時に動くと
+// 片方の書き込みがもう片方に上書きされる。必ず 1 つずつ順番に実行する
+let storageLock = Promise.resolve();
+
+function exclusive(fn) {
+  const result = storageLock.then(fn);
+  storageLock = result.catch(() => {});
+  return result;
+}
+
 function checkAllStreams() {
   if (checkInFlight) {
     checkQueued = true;
@@ -61,7 +73,7 @@ function checkAllStreams() {
   checkInFlight = (async () => {
     do {
       checkQueued = false;
-      await runCheck();
+      await exclusive(runCheck);
     } while (checkQueued);
   })().finally(() => {
     checkInFlight = null;
@@ -331,12 +343,8 @@ async function fetchFollowedList() {
 // フォロー一覧をストレージに反映する（追加だけでなく、フォロー解除したチャンネルも削除する）。
 // 読み込み途中などで一時的に欠けた一覧を誤って反映しないよう、削除は
 // REMOVE_AFTER_MS 以上あけて 2 回続けて一覧に無かったチャンネルだけに行う
-let applyQueue = Promise.resolve();
-
 function applyFollowedList(followed) {
-  const result = applyQueue.then(() => applyFollowedListNow(followed));
-  applyQueue = result.catch(() => {});
-  return result;
+  return exclusive(() => applyFollowedListNow(followed));
 }
 
 async function applyFollowedListNow(followed) {
@@ -345,8 +353,9 @@ async function applyFollowedListNow(followed) {
     liveStatus = {},
     hiddenStreamers = [],
     missingSince = {},
+    removedAt = {},
   } = await chrome.storage.local.get([
-    'streamers', 'liveStatus', 'hiddenStreamers', 'missingSince',
+    'streamers', 'liveStatus', 'hiddenStreamers', 'missingSince', 'removedAt',
   ]);
 
   const now = Date.now();
@@ -368,6 +377,22 @@ async function applyFollowedListNow(followed) {
     ...followed.filter((u) => !hidden.has(u) && !streamers.includes(u)),
   ];
   const keep = new Set(next);
+  const added = next.filter((u) => !streamers.includes(u));
+  const removed = streamers.filter((u) => !keep.has(u));
+
+  // 一度消えて戻ってきたチャンネル（一覧の読み取り漏れで消え、配信開始で一覧の上に
+  // 戻ってきた場合など）は「オフラインだった」として記録し、ライブなら次のチェックで通知する。
+  // 本当に初めて追加したチャンネルは、これまでどおり記録するだけで通知しない
+  const nextLiveStatus = Object.fromEntries(
+    Object.entries(liveStatus).filter(([u]) => keep.has(u))
+  );
+  for (const u of added) {
+    if (removedAt[u] && !nextLiveStatus[u]) nextLiveStatus[u] = { isLive: false, streamId: '' };
+  }
+  const nextRemovedAt = Object.fromEntries(
+    Object.entries(removedAt).filter(([u, t]) => !keep.has(u) && now - t < REMOVED_MEMORY_MS)
+  );
+  for (const u of removed) nextRemovedAt[u] = now;
 
   // 初めて欠けた時刻を記録する（一覧に戻ったチャンネルの記録は消える）
   const nextMissingSince = incomplete
@@ -379,23 +404,23 @@ async function applyFollowedListNow(followed) {
   // 自動入場の設定はチャンネル名ごとに残しておく（一覧から一時的に消えても失われないように）
   await chrome.storage.local.set({
     streamers: next,
-    liveStatus: Object.fromEntries(Object.entries(liveStatus).filter(([u]) => keep.has(u))),
+    liveStatus: nextLiveStatus,
+    removedAt: nextRemovedAt,
     // フォロー解除が確定したチャンネルは非表示リストからも外す（再フォロー時に表示されるように）
     hiddenStreamers: hiddenStreamers.filter((u) => !gone.has(u)),
     missingSince: nextMissingSince,
   });
 
+  if (added.length) logEvent(`同期: 追加 ${added.join(', ')}`);
+  if (removed.length) logEvent(`同期: 削除 ${removed.join(', ')}`);
+
   checkAllStreams();
-  return {
-    success: true,
-    added: next.filter((u) => !streamers.includes(u)).length,
-    removed: streamers.filter((u) => !keep.has(u)).length,
-  };
+  return { success: true, added: added.length, removed: removed.length };
 }
 
 // タブの content.js にフォロー一覧を問い合わせる。未注入なら注入してから再度問い合わせる
-async function readFromTab(tabId) {
-  let usernames = await askContentScript(tabId);
+async function readFromTab(tabId, { scroll = false } = {}) {
+  let usernames = await askContentScript(tabId, scroll);
   if (usernames === null) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
@@ -403,15 +428,15 @@ async function readFromTab(tabId) {
       console.warn('content.js injection failed:', err.message);
       return [];
     }
-    usernames = await askContentScript(tabId);
+    usernames = await askContentScript(tabId, scroll);
   }
   return usernames || [];
 }
 
 // content.js が注入されていないときは null を返す
-function askContentScript(tabId) {
+function askContentScript(tabId, scroll) {
   return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, { type: 'GET_FOLLOWED' }, (response) => {
+    chrome.tabs.sendMessage(tabId, { type: 'GET_FOLLOWED', scroll }, (response) => {
       if (chrome.runtime.lastError) resolve(null);
       else resolve(response?.usernames || []);
     });
@@ -430,7 +455,8 @@ async function readViaMinimizedWindow() {
   syncTabIds.add(tabId);
   try {
     await waitForTabLoad(tabId);
-    return await readFromTab(tabId);
+    // 同期用のウィンドウなので、スクロールして一覧の続きも読み込ませる
+    return await readFromTab(tabId, { scroll: true });
   } finally {
     chrome.windows.remove(win.id).catch(() => {});
     syncTabIds.delete(tabId);

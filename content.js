@@ -16,7 +16,8 @@
   // background.js からのメッセージを受信
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'GET_FOLLOWED') {
-      waitForStableList(8000).then((usernames) => sendResponse({ usernames }));
+      const read = msg.scroll ? loadAllAndRead() : waitForStableList(8000);
+      read.then((usernames) => sendResponse({ usernames }));
       return true; // 非同期レスポンスのため true を返す
     }
     if (msg.type === 'RUN_AUTO_SYNC') {
@@ -58,6 +59,27 @@
       await sleep(700);
     }
     return prev;
+  }
+
+  // 一覧がスクロールで続きを読み込む場合に備え、件数が増えなくなるまで下までスクロールする
+  // （同期用に開いたウィンドウでだけ使う。ユーザーが開いているタブはスクロールしない）
+  async function loadAllAndRead() {
+    let list = await waitForStableList(8000);
+    for (let i = 0; i < 30; i++) {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      await sleep(1000);
+      const current = getFollowedFromDOM();
+      if (current.length <= list.length) {
+        // もう一度だけ待って、増えなければ読み込み完了とみなす
+        await sleep(1000);
+        const again = getFollowedFromDOM();
+        if (again.length <= list.length) break;
+        list = again;
+      } else {
+        list = current;
+      }
+    }
+    return list;
   }
 
   function sleep(ms) {
