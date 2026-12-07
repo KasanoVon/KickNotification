@@ -98,8 +98,33 @@
     if (now - lastAutoSyncTime < 10000) return; // 10秒クールダウン
     lastAutoSyncTime = now;
     waitForStableList(30000).then((usernames) => {
-      chrome.runtime.sendMessage({ type: 'AUTO_SYNC_FOLLOWS', usernames });
+      sendNew(usernames);
+      watchForMore();
     });
+  }
+
+  // 同期は追加のみなので、まだ送っていないチャンネルだけを送る
+  const sent = new Set();
+
+  function sendNew(usernames) {
+    const fresh = usernames.filter((u) => !sent.has(u));
+    if (fresh.length === 0) return;
+    fresh.forEach((u) => sent.add(u));
+    chrome.runtime.sendMessage({ type: 'AUTO_SYNC_FOLLOWS', usernames: fresh }).catch(() => {});
+  }
+
+  // ページを開いている間、スクロールなどで一覧の続きが読み込まれたら、それも追加する
+  let observer = null;
+
+  function watchForMore() {
+    if (observer) return;
+    let timer = null;
+    observer = new MutationObserver(() => {
+      if (window.location.pathname !== FOLLOWING_PATH) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => sendNew(getFollowedFromDOM()), 1000);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
   tryAutoSync();

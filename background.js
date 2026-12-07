@@ -5,11 +5,6 @@
 const CHECK_INTERVAL_MINUTES = 0.5;
 const SYNC_INTERVAL_MINUTES = 15;
 const FETCH_CONCURRENCY = 4;
-// フォロー一覧に無かったチャンネルを削除するまでの猶予。
-// 1 回の同期で反映が重なっても、この時間をあけて 2 回欠けたときだけ削除する
-const REMOVE_AFTER_MS = 10 * 60 * 1000;
-// 一覧から消えたチャンネルを覚えておく期間（戻ってきたときに配信開始を通知するため）
-const REMOVED_MEMORY_MS = 30 * 24 * 60 * 60 * 1000;
 const KICK_API_BASE = 'https://kick.com/api/v2/channels/';
 const FOLLOWING_PATH = '/following/channels';
 const FOLLOWING_URL = `https://kick.com${FOLLOWING_PATH}`;
@@ -18,12 +13,23 @@ const FOLLOWING_URL = `https://kick.com${FOLLOWING_PATH}`;
 // 定期実行
 // ============================================================
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async () => {
   setupAlarm();
+  // 以前の版が同期で自動削除してしまったチャンネルを一覧に戻す
+  const { streamers = [], hiddenStreamers = [], removedAt = {} } =
+    await chrome.storage.local.get(['streamers', 'hiddenStreamers', 'removedAt']);
+  const restore = Object.keys(removedAt).filter(
+    (u) => !streamers.includes(u) && !hiddenStreamers.includes(u)
+  );
+  if (restore.length) {
+    await chrome.storage.local.set({ streamers: [...streamers, ...restore] });
+    logEvent(`自動削除されていたチャンネルを戻しました: ${restore.join(', ')}`);
+  }
   // 廃止した Kick ログイン機能のデータ（Client Secret を含む）と旧形式のキーを消す
   chrome.storage.local.remove([
     'kickAccessToken', 'kickRefreshToken', 'kickTokenExpiry',
     'kickClientId', 'kickClientSecret', 'kickUser', 'missingOnce',
+    'missingSince', 'removedAt',
   ]);
 });
 
@@ -275,7 +281,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 // メッセージリスナー
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'CHECK_NOW') {
     checkAllStreams().then(() => sendResponse({ success: true }));
     return true;
@@ -286,9 +292,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === 'AUTO_SYNC_FOLLOWS') {
     const usernames = Array.isArray(message.usernames) ? message.usernames : [];
-    // 同期用に開いたウィンドウや同期中の自動同期は、同期の結果と二重に反映されるので無視する
-    const fromSyncWindow = syncTabIds.has(sender.tab?.id);
-    if (usernames.length > 0 && !fromSyncWindow && !syncInFlight) applyFollowedList(usernames);
+    // 同期は追加のみなので、同期用ウィンドウや同期中に届いた分もそのまま反映してよい
+    if (usernames.length > 0) applyFollowedList(usernames);
     sendResponse({ success: true });
     return true;
   }
@@ -303,7 +308,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 //   2. なければ最小化した別ウィンドウで開いて読み、すぐ閉じる
 // ※ 非表示ページ（offscreen）の iframe は kick.com のログイン状態が引き継がれないため使えない
 let syncInFlight = null;
-const syncTabIds = new Set();
 
 function syncFollowedChannels() {
   if (!syncInFlight) {
@@ -340,82 +344,26 @@ async function fetchFollowedList() {
   return readViaMinimizedWindow();
 }
 
-// フォロー一覧をストレージに反映する（追加だけでなく、フォロー解除したチャンネルも削除する）。
-// 読み込み途中などで一時的に欠けた一覧を誤って反映しないよう、削除は
-// REMOVE_AFTER_MS 以上あけて 2 回続けて一覧に無かったチャンネルだけに行う
+// フォロー一覧をストレージに反映する。追加だけを行い、自動では削除しない。
+// kick.com のフォロー中ページは一度に全員を表示しないことがあり、一覧に無い＝フォロー解除とは
+// 判断できないため（フォロー解除したチャンネルは ✕ で外す）
 function applyFollowedList(followed) {
   return exclusive(() => applyFollowedListNow(followed));
 }
 
 async function applyFollowedListNow(followed) {
-  const {
-    streamers = [],
-    liveStatus = {},
-    hiddenStreamers = [],
-    missingSince = {},
-    removedAt = {},
-  } = await chrome.storage.local.get([
-    'streamers', 'liveStatus', 'hiddenStreamers', 'missingSince', 'removedAt',
-  ]);
+  const { streamers = [], hiddenStreamers = [] } =
+    await chrome.storage.local.get(['streamers', 'hiddenStreamers']);
 
-  const now = Date.now();
-  const followedSet = new Set(followed);
   const hidden = new Set(hiddenStreamers);
-  const known = [...new Set([...streamers, ...hiddenStreamers])];
-  const missing = known.filter((u) => !followedSet.has(u));
-
-  // 描画途中などで一覧が大きく欠けていた場合は削除の判定自体を見送る
-  const incomplete = streamers.length >= 5 && followed.length < streamers.length / 2;
-  const gone = new Set(
-    incomplete
-      ? []
-      : missing.filter((u) => missingSince[u] && now - missingSince[u] >= REMOVE_AFTER_MS)
-  );
-
-  const next = [
-    ...streamers.filter((u) => !gone.has(u)),
-    ...followed.filter((u) => !hidden.has(u) && !streamers.includes(u)),
-  ];
-  const keep = new Set(next);
-  const added = next.filter((u) => !streamers.includes(u));
-  const removed = streamers.filter((u) => !keep.has(u));
-
-  // 一度消えて戻ってきたチャンネル（一覧の読み取り漏れで消え、配信開始で一覧の上に
-  // 戻ってきた場合など）は「オフラインだった」として記録し、ライブなら次のチェックで通知する。
-  // 本当に初めて追加したチャンネルは、これまでどおり記録するだけで通知しない
-  const nextLiveStatus = Object.fromEntries(
-    Object.entries(liveStatus).filter(([u]) => keep.has(u))
-  );
-  for (const u of added) {
-    if (removedAt[u] && !nextLiveStatus[u]) nextLiveStatus[u] = { isLive: false, streamId: '' };
+  const added = followed.filter((u) => !hidden.has(u) && !streamers.includes(u));
+  if (added.length) {
+    await chrome.storage.local.set({ streamers: [...streamers, ...added] });
+    logEvent(`同期: 追加 ${added.join(', ')}`);
   }
-  const nextRemovedAt = Object.fromEntries(
-    Object.entries(removedAt).filter(([u, t]) => !keep.has(u) && now - t < REMOVED_MEMORY_MS)
-  );
-  for (const u of removed) nextRemovedAt[u] = now;
-
-  // 初めて欠けた時刻を記録する（一覧に戻ったチャンネルの記録は消える）
-  const nextMissingSince = incomplete
-    ? missingSince
-    : Object.fromEntries(
-        missing.filter((u) => !gone.has(u)).map((u) => [u, missingSince[u] || now])
-      );
-
-  // 自動入場の設定はチャンネル名ごとに残しておく（一覧から一時的に消えても失われないように）
-  await chrome.storage.local.set({
-    streamers: next,
-    liveStatus: nextLiveStatus,
-    removedAt: nextRemovedAt,
-    // フォロー解除が確定したチャンネルは非表示リストからも外す（再フォロー時に表示されるように）
-    hiddenStreamers: hiddenStreamers.filter((u) => !gone.has(u)),
-    missingSince: nextMissingSince,
-  });
-
-  if (added.length) logEvent(`同期: 追加 ${added.join(', ')}`);
-  if (removed.length) logEvent(`同期: 削除 ${removed.join(', ')}`);
 
   checkAllStreams();
-  return { success: true, added: added.length, removed: removed.length };
+  return { success: true, added: added.length, removed: 0 };
 }
 
 // タブの content.js にフォロー一覧を問い合わせる。未注入なら注入してから再度問い合わせる
@@ -452,14 +400,12 @@ async function readViaMinimizedWindow() {
     focused: false,
   });
   const tabId = win.tabs[0].id;
-  syncTabIds.add(tabId);
   try {
     await waitForTabLoad(tabId);
     // 同期用のウィンドウなので、スクロールして一覧の続きも読み込ませる
     return await readFromTab(tabId, { scroll: true });
   } finally {
     chrome.windows.remove(win.id).catch(() => {});
-    syncTabIds.delete(tabId);
   }
 }
 

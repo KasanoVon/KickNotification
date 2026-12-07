@@ -45,7 +45,7 @@ function syncFollowedChannels() {
 
     await loadStreamers();
     syncFollowsBtn.querySelector('span').textContent =
-      result.added || result.removed ? `+${result.added} / -${result.removed}` : '変更なし';
+      result.added ? `${result.added}件追加` : '変更なし';
     setTimeout(() => {
       syncFollowsBtn.querySelector('span').textContent = '同期';
     }, 2500);
