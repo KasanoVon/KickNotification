@@ -48,6 +48,18 @@
 
     <p id="errorMsg" class="error-msg hidden"></p>
 
+    <!-- コメント欄の設定 -->
+    <section class="chat-wrap-settings">
+      <label class="chat-wrap-row">
+        <input type="checkbox" id="chatWrapEnabled" />
+        <span>コメント欄を折り返して全部表示</span>
+      </label>
+      <label class="chat-wrap-row chat-wrap-width">
+        <span>コメント欄の幅 <span id="chatWrapWidthValue"></span>px</span>
+        <input type="range" id="chatWrapWidth" min="320" max="560" step="10" />
+      </label>
+    </section>
+
     <!-- 動作の履歴 -->
     <details class="activity">
       <summary>履歴 <span id="lastChecked" class="last-checked"></span></summary>

@@ -208,3 +208,28 @@ function formatTime(t) {
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.activityLog || changes.lastCheckedAt) loadActivity();
 });
+
+// コメント欄（折り返し表示）の設定。リスト描画とは独立に初期化する
+async function initChatWrapSettings() {
+  const enabledEl = document.getElementById('chatWrapEnabled');
+  const widthEl = document.getElementById('chatWrapWidth');
+  const widthValueEl = document.getElementById('chatWrapWidthValue');
+  if (!enabledEl || !widthEl || !widthValueEl) return;
+
+  const { chatWrapEnabled = true, chatWrapWidth = 420 } =
+    await chrome.storage.local.get(['chatWrapEnabled', 'chatWrapWidth']);
+  enabledEl.checked = chatWrapEnabled;
+  widthEl.value = chatWrapWidth;
+  widthValueEl.textContent = chatWrapWidth;
+
+  enabledEl.addEventListener('change', () => {
+    chrome.storage.local.set({ chatWrapEnabled: enabledEl.checked });
+  });
+  widthEl.addEventListener('input', () => {
+    widthValueEl.textContent = widthEl.value;
+  });
+  widthEl.addEventListener('change', () => {
+    chrome.storage.local.set({ chatWrapWidth: Number(widthEl.value) });
+  });
+}
+initChatWrapSettings().catch(() => {});

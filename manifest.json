@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Kick Stream Notifier",
-  "version": "1.0.0",
-  "description": "Kick.comの配信開始をデスクトップ通知でお知らせします",
+  "version": "1.1.0",
+  "description": "Kick.comの配信開始をデスクトップ通知でお知らせし、コメント欄を見やすくします",
   "permissions": [
     "notifications",
     "storage",
@@ -20,6 +20,15 @@
       ],
       "js": [
         "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://kick.com/*"
+      ],
+      "js": [
+        "chat-wrap.js"
       ],
       "run_at": "document_idle"
     }
