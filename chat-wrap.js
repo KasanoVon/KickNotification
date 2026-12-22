@@ -50,6 +50,30 @@
     }
   `;
 
+  const motionEl = document.createElement('style');
+  motionEl.id = 'kn-chat-motion-style';
+  motionEl.textContent = `
+    html[data-kn-animating] main,
+    html[data-kn-animating] main video,
+    html[data-kn-animating] main ~ *,
+    html[data-kn-animating] [role="separator"] ~ * {
+      transition-property: width, min-width, max-width, height, flex-basis, margin, transform, right, left !important;
+      transition-duration: 280ms !important;
+      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+  `;
+  let animationTimer = null;
+
+  function animate() {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!motionEl.isConnected) document.documentElement.appendChild(motionEl);
+    document.documentElement.setAttribute('data-kn-animating', '1');
+    clearTimeout(animationTimer);
+    animationTimer = setTimeout(() => {
+      document.documentElement.removeAttribute('data-kn-animating');
+    }, 1200);
+  }
+
   function clampWidth(value) {
     const n = Number(value);
     if (!Number.isFinite(n)) return DEFAULTS.chatWrapWidth;
@@ -89,9 +113,15 @@
   function naturalWidth(chat) {
     const root = document.documentElement;
     const applied = root.hasAttribute('data-kn-chatwrap');
+    const animating = root.hasAttribute('data-kn-animating');
+    if (animating) root.removeAttribute('data-kn-animating');
     if (applied) root.removeAttribute('data-kn-chatwrap');
     const width = chat.getBoundingClientRect().width;
     if (applied) root.setAttribute('data-kn-chatwrap', '1');
+    if (animating) {
+      chat.getBoundingClientRect(); // 戻した幅を確定させてから再開する
+      root.setAttribute('data-kn-animating', '1');
+    }
     return width;
   }
 
@@ -193,6 +223,7 @@
     'click',
     (e) => {
       // シアターモードのボタンは <button> とは限らないので、どのクリックでも確かめ直す
+      animate();
       if (settings.chatWrapEnabled && e.target.closest?.('button')) {
         setTimeout(schedule, 350);
         setTimeout(schedule, 1000);
@@ -266,9 +297,9 @@
     chrome.runtime.sendMessage({ type: 'LOG', text })?.catch?.(() => {});
   }
 
+  // 切り替わったらすぐ閉じられるよう、直後から何回か確かめる
   function checkTheaterSoon() {
-    setTimeout(checkTheater, 600);
-    setTimeout(checkTheater, 1500);
+    for (const delay of [60, 200, 500, 1200]) setTimeout(checkTheater, delay);
   }
 
   function checkTheater() {
@@ -340,6 +371,13 @@
   });
 
   setTimeout(checkTheater, 1500);
-  document.addEventListener('keyup', checkTheaterSoon, true);
+  document.addEventListener(
+    'keyup',
+    () => {
+      animate();
+      checkTheaterSoon();
+    },
+    true
+  );
   window.addEventListener('resize', checkTheaterSoon);
 })();
