@@ -110,6 +110,11 @@
     const fresh = usernames.filter((u) => !sent.has(u));
     if (fresh.length === 0) return;
     fresh.forEach((u) => sent.add(u));
+    // 拡張機能をリロードした後の古いページからは送れない。監視も止める
+    if (!chrome.runtime?.id) {
+      observer?.disconnect();
+      return;
+    }
     chrome.runtime.sendMessage({ type: 'AUTO_SYNC_FOLLOWS', usernames: fresh }).catch(() => {});
   }
 
