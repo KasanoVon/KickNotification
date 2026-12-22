@@ -214,11 +214,18 @@ async function initChatWrapSettings() {
   const enabledEl = document.getElementById('chatWrapEnabled');
   const widthEl = document.getElementById('chatWrapWidth');
   const widthValueEl = document.getElementById('chatWrapWidthValue');
+  const theaterEl = document.getElementById('chatCloseInTheater');
   if (!enabledEl || !widthEl || !widthValueEl) return;
 
-  const { chatWrapEnabled = true, chatWrapWidth = 420 } =
-    await chrome.storage.local.get(['chatWrapEnabled', 'chatWrapWidth']);
+  const { chatWrapEnabled = true, chatWrapWidth = 420, chatCloseInTheater = true } =
+    await chrome.storage.local.get(['chatWrapEnabled', 'chatWrapWidth', 'chatCloseInTheater']);
   enabledEl.checked = chatWrapEnabled;
+  if (theaterEl) {
+    theaterEl.checked = chatCloseInTheater;
+    theaterEl.addEventListener('change', () => {
+      chrome.storage.local.set({ chatCloseInTheater: theaterEl.checked });
+    });
+  }
   widthEl.value = chatWrapWidth;
   widthValueEl.textContent = chatWrapWidth;
 

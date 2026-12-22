@@ -4,7 +4,7 @@
 // content.js と同じグローバル空間を共有しないよう全体を関数で囲む。
 
 (() => {
-  const DEFAULTS = { chatWrapEnabled: true, chatWrapWidth: 420 };
+  const DEFAULTS = { chatWrapEnabled: true, chatWrapWidth: 420, chatCloseInTheater: true };
   let settings = { ...DEFAULTS };
   let rafId = null;
   // Kick のボタンでコメント欄が閉じられているときの、そのコメント欄の要素
@@ -192,10 +192,85 @@
   document.addEventListener(
     'click',
     (e) => {
-      if (!settings.chatWrapEnabled || !e.target.closest?.('button')) return;
-      setTimeout(schedule, 350);
-      setTimeout(schedule, 1000);
+      if (!e.target.closest?.('button')) return;
+      if (settings.chatWrapEnabled) {
+        setTimeout(schedule, 350);
+        setTimeout(schedule, 1000);
+      }
+      setTimeout(checkTheater, 600);
     },
     true
   );
+
+  // ============================================================
+  // シアターモードに切り替えたら、コメント欄を自動で閉じる
+  // ============================================================
+
+  // シアターモードでは、検索欄のある上部のバーが消える
+  function isTheater() {
+    if (!document.querySelector('video')) return false;
+    const search = document.querySelector(
+      'input[type="search"], input[placeholder*="検索"], input[placeholder*="Search" i]'
+    );
+    if (!search) return false;
+    const rect = search.getBoundingClientRect();
+    return search.getClientRects().length === 0 || rect.bottom <= 0 || rect.height === 0;
+  }
+
+  // コメント欄の見出しにある「⇥」ボタン（Kick 自身の閉じるボタン）
+  function findCollapseButton(chat) {
+    const buttons = [...chat.querySelectorAll('button')];
+    const labeled = buttons.find((b) =>
+      /collapse|close|hide|閉じ|折りたた|非表示/i.test(
+        `${b.getAttribute('aria-label') || ''} ${b.title || ''}`
+      )
+    );
+    if (labeled) return labeled;
+    const c = chat.getBoundingClientRect();
+    return buttons.find((b) => {
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && r.top - c.top < 80 && r.left - c.left < c.width / 2;
+    });
+  }
+
+  // 映像側の「チャット」ボタン（コメント欄を開き直す）
+  function findReopenButton(main) {
+    return [...main.querySelectorAll('button')].find(
+      (b) => /^(チャット|chat)$/i.test(b.textContent.trim()) && b.getClientRects().length > 0
+    );
+  }
+
+  // ページを開いた時点の状態を基準にし、ボタンやキー操作で切り替わったときだけ動く
+  let wasTheater = null;
+  let closedByTheater = false;
+
+  function checkTheater() {
+    const theater = isTheater();
+    if (wasTheater === null || theater === wasTheater) {
+      wasTheater = theater;
+      return;
+    }
+    wasTheater = theater;
+    if (!settings.chatCloseInTheater || location.pathname.includes('/popout/')) return;
+
+    const main = document.querySelector('main');
+    const chat = findChatColumn(findSeparator());
+    if (!main || !chat) return;
+
+    if (theater && !findReopenButton(main)) {
+      const button = findCollapseButton(chat);
+      if (button) {
+        button.click();
+        closedByTheater = true;
+      }
+    } else if (!theater && closedByTheater) {
+      // 自動で閉じた場合だけ、シアターモードを抜けたら開き直す
+      findReopenButton(main)?.click();
+      closedByTheater = false;
+    }
+  }
+
+  setTimeout(checkTheater, 1500);
+  document.addEventListener('keyup', () => setTimeout(checkTheater, 600), true);
+  window.addEventListener('resize', () => setTimeout(checkTheater, 300));
 })();
