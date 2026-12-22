@@ -7,6 +7,10 @@
   const DEFAULTS = { chatWrapEnabled: true, chatWrapWidth: 420 };
   let settings = { ...DEFAULTS };
   let rafId = null;
+  // Kick のボタンでコメント欄が閉じられているときの、そのコメント欄の要素
+  let collapsedChat = null;
+  // これより狭いコメント欄は「閉じている」とみなす
+  const COLLAPSED_MAX_WIDTH = 120;
 
   const styleEl = document.createElement('style');
   styleEl.id = 'kn-chat-wrap-style';
@@ -81,6 +85,23 @@
     return null;
   }
 
+  // この拡張機能の指定を外したときの、コメント欄本来の幅
+  function naturalWidth(chat) {
+    const root = document.documentElement;
+    const applied = root.hasAttribute('data-kn-chatwrap');
+    if (applied) root.removeAttribute('data-kn-chatwrap');
+    const width = chat.getBoundingClientRect().width;
+    if (applied) root.setAttribute('data-kn-chatwrap', '1');
+    return width;
+  }
+
+  // コメント欄を閉じると、映像側に「チャット」ボタン（開き直す用）が出る
+  function reopenButtonShown(main) {
+    return [...main.querySelectorAll('button')].some(
+      (b) => /^(チャット|chat)$/i.test(b.textContent.trim()) && b.getClientRects().length > 0
+    );
+  }
+
   function clear() {
     document.documentElement.removeAttribute('data-kn-chatwrap');
     document.documentElement.style.removeProperty('--kn-chat-width');
@@ -101,9 +122,19 @@
     const chat = findChatColumn(findSeparator());
     if (!main || !chat) {
       // コメント欄のないページへ移ったら、狭めたままにせず元に戻す
+      collapsedChat = null;
       clear();
       return;
     }
+
+    // Kick のボタンでコメント欄が閉じられているときは幅を固定しない
+    // （固定すると、閉じたはずのコメント欄の場所が空白のまま残り、映像が見切れる）
+    if (reopenButtonShown(main) || naturalWidth(chat) < COLLAPSED_MAX_WIDTH) {
+      collapsedChat = chat;
+      clear();
+      return;
+    }
+    collapsedChat = null;
 
     if (!styleEl.isConnected) document.documentElement.appendChild(styleEl);
     document.documentElement.dataset.knChatwrap = '1';
@@ -144,6 +175,8 @@
   // 自分のstyle/属性変更でループしないよう childList のみ監視する。
   new MutationObserver(() => {
     if (!settings.chatWrapEnabled) return;
+    // 閉じている間はボタン操作（下の click）で開かれるまで待つ
+    if (collapsedChat && collapsedChat.isConnected) return;
     const chat = document.querySelector('[data-kn-chat="1"]');
     if (chat && chat.isConnected) return;
     // コメント欄のあるページでだけ再適用を試みる
@@ -154,4 +187,15 @@
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
   window.addEventListener('resize', schedule);
+
+  // コメント欄の開閉ボタンが押されたら、開閉の動きが終わるのを待って状態を確かめ直す
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!settings.chatWrapEnabled || !e.target.closest?.('button')) return;
+      setTimeout(schedule, 350);
+      setTimeout(schedule, 1000);
+    },
+    true
+  );
 })();
