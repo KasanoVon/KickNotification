@@ -339,9 +339,28 @@
     }
   }
 
+  // 操作の直後から毎フレーム見張り、切り替わったらすぐ反応する。
+  // 切り替え途中の状態で開閉を繰り返さないよう、数フレーム同じ状態が続いてから動く
+  const STABLE_FRAMES = 3;
+  let watchUntil = 0;
+  let watching = false;
+
   function checkTheaterSoon() {
-    setTimeout(checkTheater, 600);
-    setTimeout(checkTheater, 1500);
+    watchUntil = performance.now() + 1500;
+    setTimeout(checkTheater, 1600); // タブが裏にあるとフレームが来ないための保険
+    if (watching) return;
+    watching = true;
+    let last = null;
+    let same = 0;
+    const tick = () => {
+      const theater = isTheater();
+      same = theater === last ? same + 1 : 1;
+      last = theater;
+      if (same >= STABLE_FRAMES && wasTheater !== null && theater !== wasTheater) checkTheater();
+      if (performance.now() < watchUntil) requestAnimationFrame(tick);
+      else watching = false;
+    };
+    requestAnimationFrame(tick);
   }
 
   function checkTheater() {
@@ -374,7 +393,7 @@
       const button = findCollapseButton(chat);
       if (button) {
         // 途中でシアターモードを抜けたら閉じない
-        slideOutThenClose(chat, button, isTheater);
+        if (!sliding) slideOutThenClose(chat, button, isTheater);
         closedByTheater = true;
         report('シアターモードを検知: コメント欄を閉じました');
       } else {
@@ -414,6 +433,7 @@
   });
 
   setTimeout(checkTheater, 1500);
+  document.addEventListener('keydown', checkTheaterSoon, true);
   document.addEventListener('keyup', checkTheaterSoon, true);
   window.addEventListener('resize', checkTheaterSoon);
 })();
