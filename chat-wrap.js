@@ -255,6 +255,75 @@
     );
   }
 
+  // コメント欄を横に滑らせる。見た目だけを動かし、幅や配置は変えないので判定に影響しない
+  // Apple のシートのような動き: すっと動き出して、最後はふわっと止まる
+  const SLIDE = { duration: 450, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' };
+  const SHOWN = { transform: 'translateX(0)', opacity: 1 };
+  const HIDDEN = { transform: 'translateX(100%)', opacity: 0.4 };
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // スライド後に自分で押したクリックは、もう一度横取りしないための目印
+  let passThrough = false;
+  let sliding = false;
+
+  function press(button) {
+    passThrough = true;
+    button.click();
+    passThrough = false;
+  }
+
+  async function slideOutThenClose(chat, button, stillWanted = () => true) {
+    if (reducedMotion()) {
+      press(button);
+      return;
+    }
+    sliding = true;
+    const slide = chat.animate([SHOWN, HIDDEN], { ...SLIDE, fill: 'forwards' });
+    await slide.finished.catch(() => {});
+    if (stillWanted()) press(button);
+    // Kick が閉じ終わってから戻す（先に戻すと一瞬また見えてしまう）
+    setTimeout(() => {
+      slide.cancel();
+      sliding = false;
+    }, 400);
+  }
+
+  // 手動で「⇥」を押したときも、先に滑らせてから閉じる
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (passThrough) return;
+      const button = e.target.closest?.('button');
+      const label = `${button?.getAttribute('aria-label') || ''} ${button?.title || ''}`;
+      if (!button || !/折りたた|collapse/i.test(label)) return;
+      const chat = findChatColumn(findSeparator());
+      if (!chat || !chat.contains(button)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!sliding) slideOutThenClose(chat, button); // 連打は無視する
+    },
+    true
+  );
+
+  function slideIn() {
+    if (reducedMotion()) return;
+    requestAnimationFrame(() => {
+      const chat = findChatColumn(findSeparator());
+      chat?.animate([HIDDEN, SHOWN], SLIDE);
+    });
+  }
+
+  // 「チャット」ボタンで開き直すときは滑り込ませる（自動で開き直すときも同じ）
+  document.addEventListener(
+    'click',
+    (e) => {
+      const main = document.querySelector('main');
+      const button = e.target.closest?.('button');
+      if (button && main && button === findReopenButton(main)) slideIn();
+    },
+    true
+  );
+
   // ページを開いた時点の状態を基準にし、ボタンやキー操作で切り替わったときだけ動く
   let wasTheater = null;
   let closedByTheater = false;
@@ -300,7 +369,8 @@
     if (theater && !findReopenButton(main)) {
       const button = findCollapseButton(chat);
       if (button) {
-        button.click();
+        // 途中でシアターモードを抜けたら閉じない
+        slideOutThenClose(chat, button, isTheater);
         closedByTheater = true;
         report('シアターモードを検知: コメント欄を閉じました');
       } else {
