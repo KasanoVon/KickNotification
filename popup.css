@@ -362,3 +362,13 @@ body {
   flex: 1;
   accent-color: #53fc18;
 }
+
+.diagnose-result {
+  width: 100%;
+  height: 60px;
+  margin-top: 4px;
+  background: #18181b;
+  color: #adadb8;
+  border: 1px solid #3a3a3d;
+  font-size: 10px;
+}

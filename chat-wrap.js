@@ -313,6 +313,32 @@
     }
   }
 
+  // ポップアップの「画面の情報をコピー」用。部品の位置とボタン名を読むだけで何も変更しない
+  function diagnose() {
+    const box = (e) => {
+      const r = e.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height].map(Math.round);
+    };
+    const all = (selector) => [...document.querySelectorAll(selector)];
+    return {
+      window: [window.innerWidth, window.innerHeight],
+      fullscreen: !!document.fullscreenElement,
+      theater: isTheater(),
+      searchVisible: searchVisible(),
+      video: all('video').map(box),
+      inputs: all('input').map((i) => [i.type, i.placeholder, box(i)]),
+      separators: all('[role="separator"]').map((e) => [e.getAttribute('aria-label'), box(e)]),
+      buttons: all('button')
+        .filter((b) => b.getClientRects().length)
+        .map((b) => [b.getAttribute('aria-label'), b.title, b.textContent.trim().slice(0, 20), box(b)]),
+      root: [document.documentElement.className, document.body.className, { ...document.body.dataset }],
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg.type === 'DIAGNOSE') sendResponse(diagnose());
+  });
+
   setTimeout(checkTheater, 1500);
   document.addEventListener('keyup', checkTheaterSoon, true);
   window.addEventListener('resize', checkTheaterSoon);

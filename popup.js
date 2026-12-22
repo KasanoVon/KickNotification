@@ -240,3 +240,20 @@ async function initChatWrapSettings() {
   });
 }
 initChatWrapSettings().catch(() => {});
+
+// 表示中の配信ページから、不具合の調査に使う画面の情報を取ってコピーする
+document.getElementById('diagnoseBtn').addEventListener('click', async () => {
+  const button = document.getElementById('diagnoseBtn');
+  const output = document.getElementById('diagnoseResult');
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const info = await chrome.tabs.sendMessage(tab.id, { type: 'DIAGNOSE' });
+    output.value = JSON.stringify(info);
+    output.classList.remove('hidden');
+    output.select();
+    await navigator.clipboard.writeText(output.value);
+    button.textContent = 'コピーしました。チャットに Ctrl+V で貼ってください';
+  } catch {
+    button.textContent = '取得できません。配信ページを再読み込み（F5）してから押してください';
+  }
+});
