@@ -192,12 +192,12 @@
   document.addEventListener(
     'click',
     (e) => {
-      if (!e.target.closest?.('button')) return;
-      if (settings.chatWrapEnabled) {
+      // シアターモードのボタンは <button> とは限らないので、どのクリックでも確かめ直す
+      if (settings.chatWrapEnabled && e.target.closest?.('button')) {
         setTimeout(schedule, 350);
         setTimeout(schedule, 1000);
       }
-      setTimeout(checkTheater, 600);
+      checkTheaterSoon();
     },
     true
   );
@@ -206,15 +206,30 @@
   // シアターモードに切り替えたら、コメント欄を自動で閉じる
   // ============================================================
 
-  // シアターモードでは、検索欄のある上部のバーが消える
-  function isTheater() {
-    if (!document.querySelector('video')) return false;
-    const search = document.querySelector(
+  // シアターモードでは、上部のバー（検索欄）が消えるか映像の下に隠れて、映像が画面の上端に来る
+  function searchVisible() {
+    const inputs = document.querySelectorAll(
       'input[type="search"], input[placeholder*="検索"], input[placeholder*="Search" i]'
     );
-    if (!search) return false;
-    const rect = search.getBoundingClientRect();
-    return search.getClientRects().length === 0 || rect.bottom <= 0 || rect.height === 0;
+    return [...inputs].some((input) => {
+      const r = input.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0 || r.bottom <= 0) return false;
+      // 上に別の画面が重なっていないか
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && (hit === input || input.contains(hit) || hit.contains(input));
+    });
+  }
+
+  function videoRect() {
+    const rects = [...document.querySelectorAll('video')].map((v) => v.getBoundingClientRect());
+    return rects.sort((a, b) => b.width * b.height - a.width * a.height)[0] || null;
+  }
+
+  function isTheater() {
+    const video = videoRect();
+    if (!video || video.width < window.innerWidth * 0.4) return false;
+    // ページを下にスクロールしただけの状態などを拾わないよう、映像の位置と検索欄の両方を見る
+    return video.top < 40 && !searchVisible();
   }
 
   // コメント欄の見出しにある「⇥」ボタン（Kick 自身の閉じるボタン）
@@ -244,8 +259,33 @@
   let wasTheater = null;
   let closedByTheater = false;
 
+  // 実際のページで判定できないときに原因がわかるよう、ポップアップの「履歴」に残す
+  let lastVideoWidth = null;
+
+  function report(text) {
+    chrome.runtime.sendMessage({ type: 'LOG', text })?.catch?.(() => {});
+  }
+
+  function checkTheaterSoon() {
+    setTimeout(checkTheater, 600);
+    setTimeout(checkTheater, 1500);
+  }
+
   function checkTheater() {
+    if (document.fullscreenElement) return; // 全画面表示は対象外
     const theater = isTheater();
+    const video = videoRect();
+    if (video && settings.chatCloseInTheater) {
+      // 映像の大きさが大きく変わった（表示モードが切り替わった可能性がある）ときに状態を記録
+      if (lastVideoWidth !== null && Math.abs(video.width - lastVideoWidth) > 80) {
+        report(
+          `映像の表示が変化: シアター判定=${theater ? 'はい' : 'いいえ'} ` +
+            `上端=${Math.round(video.top)} 幅=${Math.round(video.width)}/${window.innerWidth} ` +
+            `検索欄=${searchVisible() ? '見える' : '見えない'}`
+        );
+      }
+      lastVideoWidth = video.width;
+    }
     if (wasTheater === null || theater === wasTheater) {
       wasTheater = theater;
       return;
@@ -262,6 +302,9 @@
       if (button) {
         button.click();
         closedByTheater = true;
+        report('シアターモードを検知: コメント欄を閉じました');
+      } else {
+        report('シアターモードを検知: コメント欄を閉じるボタンが見つかりません');
       }
     } else if (!theater && closedByTheater) {
       // 自動で閉じた場合だけ、シアターモードを抜けたら開き直す
@@ -271,6 +314,6 @@
   }
 
   setTimeout(checkTheater, 1500);
-  document.addEventListener('keyup', () => setTimeout(checkTheater, 600), true);
-  window.addEventListener('resize', () => setTimeout(checkTheater, 300));
+  document.addEventListener('keyup', checkTheaterSoon, true);
+  window.addEventListener('resize', checkTheaterSoon);
 })();

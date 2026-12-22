@@ -286,6 +286,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     checkAllStreams().then(() => sendResponse({ success: true }));
     return true;
   }
+  if (message.type === 'LOG') {
+    logEvent(String(message.text).slice(0, 200));
+    return;
+  }
   if (message.type === 'SYNC_FOLLOWS') {
     syncFollowedChannels().then(sendResponse);
     return true;
