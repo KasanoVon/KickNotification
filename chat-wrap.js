@@ -332,7 +332,11 @@
   let lastVideoWidth = null;
 
   function report(text) {
-    chrome.runtime.sendMessage({ type: 'LOG', text })?.catch?.(() => {});
+    try {
+      chrome.runtime.sendMessage({ type: 'LOG', text })?.catch?.(() => {});
+    } catch {
+      // 拡張機能をリロードした後の古いページでは送れないので無視する
+    }
   }
 
   function checkTheaterSoon() {
